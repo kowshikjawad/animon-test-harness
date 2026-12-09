@@ -47,15 +47,17 @@ app.include_router(scan.router, prefix="/api/v1")
 
 # ── Static frontend ───────────────────────────────────────────────────────
 frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
-if frontend_dir.exists():
-    # Mount at /app so API routes at /api/v1/* take priority
+_has_frontend = frontend_dir.exists()
+if _has_frontend:
     app.mount("/app", StaticFiles(directory=str(frontend_dir), html=True), name="frontend")
 
 
 @app.get("/")
 async def root():
-    """Redirect to the frontend."""
-    return RedirectResponse(url="/app/")
+    """Root endpoint: redirects to frontend or returns API info."""
+    if _has_frontend:
+        return RedirectResponse(url="/app/")
+    return {"message": "Animon GO API — frontend not built yet. Visit /docs for the API docs."}
 
 
 # ── Run directly (for local dev) ─────────────────────────────────────────
