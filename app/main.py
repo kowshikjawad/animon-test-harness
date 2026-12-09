@@ -1,7 +1,5 @@
 """
-FastAPI application entry point for Animon GO backend.
-
-One Python codebase serves inference and game backend (per PRD §4).
+FastAPI application entry point for Animon Re-ID backend.
 """
 
 from __future__ import annotations
@@ -15,23 +13,22 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.models.database import Base, engine
-from app.routes import health, player, scan
+from app.routes import health, scan
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Create tables on startup if they don't exist (dev convenience)."""
+    """Create tables on startup if they don't exist."""
     Base.metadata.create_all(bind=engine)
     yield
 
 
 app = FastAPI(
-    title="Animon GO API",
+    title="Animon Re-ID API",
     version="0.1.0",
     lifespan=lifespan,
 )
 
-# ── CORS (allow the frontend to call the API on a different port) ─────────
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -40,9 +37,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ── API routes (must be registered before the static mount) ───────────────
+# ── API routes ────────────────────────────────────────────────────────────
 app.include_router(health.router, prefix="/api/v1")
-app.include_router(player.router, prefix="/api/v1")
 app.include_router(scan.router, prefix="/api/v1")
 
 # ── Static frontend ───────────────────────────────────────────────────────
@@ -54,13 +50,11 @@ if _has_frontend:
 
 @app.get("/")
 async def root():
-    """Root endpoint: redirects to frontend or returns API info."""
     if _has_frontend:
         return RedirectResponse(url="/app/")
-    return {"message": "Animon GO API — frontend not built yet. Visit /docs for the API docs."}
+    return {"message": "Animon Re-ID API — visit /docs for the API docs."}
 
 
-# ── Run directly (for local dev) ─────────────────────────────────────────
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)
