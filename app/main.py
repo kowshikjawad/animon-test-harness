@@ -7,11 +7,15 @@ One Python codebase serves inference and game backend (per PRD §4).
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.models.database import Base, engine
-from app.routes import health
+from app.routes import health, player, scan
 
 
 @asynccontextmanager
@@ -27,8 +31,31 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# ── Routes ────────────────────────────────────────────────────────────────
+# ── CORS (allow the frontend to call the API on a different port) ─────────
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ── API routes (must be registered before the static mount) ───────────────
 app.include_router(health.router, prefix="/api/v1")
+app.include_router(player.router, prefix="/api/v1")
+app.include_router(scan.router, prefix="/api/v1")
+
+# ── Static frontend ───────────────────────────────────────────────────────
+frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
+if frontend_dir.exists():
+    # Mount at /app so API routes at /api/v1/* take priority
+    app.mount("/app", StaticFiles(directory=str(frontend_dir), html=True), name="frontend")
+
+
+@app.get("/")
+async def root():
+    """Redirect to the frontend."""
+    return RedirectResponse(url="/app/")
 
 
 # ── Run directly (for local dev) ─────────────────────────────────────────

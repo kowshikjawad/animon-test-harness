@@ -102,6 +102,9 @@ class RosterEntry(Base):
     speed: Mapped[int] = mapped_column(Integer, nullable=False)
     agility: Mapped[int] = mapped_column(Integer, nullable=False)
 
+    # Element assigned at scan time (influenced by environmental modifiers)
+    element: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
     # Scan metadata (the conditions under which this Animon was caught)
     scanned_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     scan_latitude: Mapped[float | None] = mapped_column(Float, nullable=True)

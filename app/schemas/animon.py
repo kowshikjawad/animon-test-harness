@@ -22,6 +22,10 @@ class ScanRequest(BaseModel):
     The client sends a cropped image region (base64-encoded) plus minimal metadata.
     Full-frame images are never sent (per PRD §5.3 privacy guidelines).
     """
+    player_id: str = Field(
+        ...,
+        description="Player ID (UUID, generated client-side and persisted in localStorage).",
+    )
     image_base64: str = Field(
         ...,
         description="Base64-encoded cropped image region containing the animal.",
