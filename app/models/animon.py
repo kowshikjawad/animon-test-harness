@@ -10,7 +10,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, Integer, String
+import json
+
+from sqlalchemy import DateTime, Float, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.database import Base
@@ -37,3 +39,4 @@ class ScanHistoryEntry(Base):
     longitude: Mapped[float] = mapped_column(Float, nullable=False)
     scanned_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
     coarse_feature_hash: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    embedding_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON-encoded 2048-d vector

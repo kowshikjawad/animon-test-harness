@@ -13,9 +13,12 @@ it server-side for development (one player = one device).
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
+
+import torch
+import torch.nn.functional as F
 
 from app.core.types import AnimalFamily, FamiliarityTier
 
@@ -44,9 +47,10 @@ RECENCY_HALF_LIFE_HOURS: float = 48.0
 SCORE_THRESHOLD_PROBABLY: float = 0.4
 SCORE_THRESHOLD_DEFINITELY: float = 0.75
 
-# Visual similarity bonus (coarse tiebreaker, set from Slice F3).
-# 0.0 = no bonus, 1.0 = identical histogram.
-VISUAL_SIMILARITY_WEIGHT: float = 0.15
+# Embedding similarity bonus (cosine similarity between ResNet features).
+# 0.0 = no bonus, 1.0 = identical embedding.
+EMBEDDING_SIMILARITY_WEIGHT: float = 0.20
+EMBEDDING_SIMILARITY_THRESHOLD: float = 0.85  # only apply bonus above this
 
 
 # ── Data structures ──────────────────────────────────────────────────────
@@ -56,13 +60,14 @@ class ScanTuple:
     """A single scan record in the player's history.
 
     In production this lives on-device. For development it's stored
-    server-side, keyed by player ID.
+    server-side.
     """
     family: AnimalFamily
     latitude: float
     longitude: float
     timestamp: datetime
-    coarse_feature_hash: int | None = None  # from Slice F3
+    coarse_feature_hash: int | None = None
+    embedding: list[float] | None = None  # 2048-d ResNet feature vector
 
 
 @dataclass(frozen=True)
@@ -120,6 +125,15 @@ def recency_score(
     return 0.5 ** ratio
 
 
+def embedding_similarity(a: list[float], b: list[float]) -> float:
+    """Cosine similarity between two embedding vectors."""
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    t_a = torch.tensor(a, dtype=torch.float32)
+    t_b = torch.tensor(b, dtype=torch.float32)
+    return float(F.cosine_similarity(t_a.unsqueeze(0), t_b.unsqueeze(0)).item())
+
+
 def _local_now() -> datetime:
     """Hook for test injection — override during tests."""
     return datetime.now(timezone.utc)
@@ -155,6 +169,8 @@ def check_familiarity(
 
     radius = FAMILY_PROXIMITY_RADIUS_M.get(current.family)
 
+    current_embedding = current.embedding
+
     for historic in history:
         # Hard gate: species/family must match (PRD §2b)
         if historic.family != current.family:
@@ -169,11 +185,14 @@ def check_familiarity(
         elapsed = now - historic.timestamp
         r_score = recency_score(elapsed)
 
-        # Weighted combination (equal weights for now — tune after baseline)
+        # Weighted combination
         combined = 0.5 * p_score + 0.5 * r_score
 
-        # Coarse visual similarity bonus (if available) — added in Slice F3
-        # combined += VISUAL_SIMILARITY_WEIGHT * histogram_similarity(...)
+        # Embedding similarity bonus (if both scans have embeddings)
+        if current_embedding and historic.embedding:
+            sim = embedding_similarity(current_embedding, historic.embedding)
+            if sim >= EMBEDDING_SIMILARITY_THRESHOLD:
+                combined += EMBEDDING_SIMILARITY_WEIGHT * sim
 
         if combined > best_score:
             best_score = combined

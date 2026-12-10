@@ -4,10 +4,10 @@ Status: accepted
 
 Context: The PRD requires the persona to ship as a versioned skill or plugin loaded
 at session start. The DeepSeek Harness supports markdown skill files in the
-`.agents/skills/<name>/SKILL.md` directory, loaded by the agent at session start.
+`.agents\skills\Senior Engineer\SKILL.md` directory, loaded by the agent at session start.
 
 Decision: Use the DHS markdown skill file format
-(`.agents/skills/<name>/SKILL.md` with YAML front matter). The existing
+(`.agents\skills\Senior Engineer\SKILL.md` with YAML front matter). The existing
 `Senior Engineer/SKILL.md` file follows this convention and is compatible.
 The per-repo project conventions file is `AGENTS.md` at the repo root, loaded
 by the agent as workspace instructions.

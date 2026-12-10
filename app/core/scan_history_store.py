@@ -8,6 +8,7 @@ would live on-device; for the prototype it uses the server database.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Sequence
 
@@ -27,12 +28,21 @@ def _to_domain(entry: ScanHistoryEntry) -> ScanTuple:
     ts = entry.scanned_at
     if ts is not None and ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
+
+    embedding = None
+    if entry.embedding_json:
+        try:
+            embedding = json.loads(entry.embedding_json)
+        except (json.JSONDecodeError, TypeError):
+            pass
+
     return ScanTuple(
         family=AnimalFamily(entry.family),
         latitude=entry.latitude,
         longitude=entry.longitude,
         timestamp=ts,
         coarse_feature_hash=entry.coarse_feature_hash,
+        embedding=embedding,
     )
 
 
@@ -42,17 +52,22 @@ def add_scan(
     latitude: float,
     longitude: float,
     coarse_feature_hash: int | None = None,
+    embedding: list[float] | None = None,
     scanned_at: datetime | None = None,
 ) -> ScanHistoryEntry:
     """Record a new scan globally."""
     if scanned_at is None:
         scanned_at = datetime.now(timezone.utc)
+
+    embedding_json = json.dumps(embedding) if embedding else None
+
     entry = ScanHistoryEntry(
         family=family.value,
         latitude=latitude,
         longitude=longitude,
         scanned_at=scanned_at,
         coarse_feature_hash=coarse_feature_hash,
+        embedding_json=embedding_json,
     )
     db.add(entry)
     db.flush()
