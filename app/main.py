@@ -13,7 +13,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.models.database import Base, engine
-from app.routes import health, scan
+from app.routes import health, model_debug, scan
 
 
 @asynccontextmanager
@@ -49,6 +49,7 @@ app.add_middleware(
 # ── API routes ────────────────────────────────────────────────────────────
 app.include_router(health.router, prefix="/api/v1")
 app.include_router(scan.router, prefix="/api/v1")
+app.include_router(model_debug.router, prefix="/api/v1")
 
 # ── Static frontend ───────────────────────────────────────────────────────
 frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
