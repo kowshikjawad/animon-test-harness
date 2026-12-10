@@ -1,16 +1,14 @@
 """
-Animal family classifier using a pre-trained ResNet101 (cached locally).
+Hybrid classifier: ResNet101 for family classification, DINOv2 for embeddings.
 
-Strategy: ResNet101 was trained on ImageNet. Many ImageNet classes map to
-our 5 animal families. We aggregate the model's 1000-class logits into
-5 family scores, then apply softmax with temperature to get confidence.
+ResNet101 (cached locally, 170 MB) is used for classification because its
+ImageNet class mapping to our 5 families is accurate and well-tested.
 
-Also extracts a feature embedding (2048-d from the average pooling layer)
-for the familiarity system's visual similarity tiebreaker.
+DINOv2 vits14 (cached locally, 88 MB) is used for the 384-d feature
+embeddings because DINOv2's self-supervised features produce better
+similarity comparisons for the re-identification system.
 
-The model is loaded once and cached (singleton). No network downloads
-are needed — the cached checkpoint is at:
-  ~/.cache/torch/hub/checkpoints/resnet101-63fe2227.pth
+Both models are loaded once and cached (singletons).
 """
 
 from __future__ import annotations
@@ -31,51 +29,32 @@ from app.core.types import AnimalFamily
 
 logger = logging.getLogger(__name__)
 
-# ── ImageNet class index → our AnimalFamily mapping ──────────────────────
-# These are manually-curated ImageNet synset ranges that correspond to each
-# of our 5 families. Indexes are 0-based (as used by torchvision models).
+EMBEDDING_DIM: int = 384  # DINOv2 vits14 output
+CONFIDENCE_THRESHOLD: float = 0.25
 
+# ── ImageNet class → AnimalFamily mapping ─────────────────────────────────
 FAMILY_IMAGENET_INDICES: dict[AnimalFamily, list[int]] = {
-    # Canine: dogs (151-268), foxes (277-282), wolves (269-276), coyotes
     AnimalFamily.CANINE: list(range(151, 269)) + list(range(277, 283)),
-    # Feline: cats (281-285), big cats (286-297)
     AnimalFamily.FELINE: list(range(281, 298)),
-    # Avian: birds (7-24, 80-100, 127-147, etc.)
-    AnimalFamily.AVIAN: (
-        list(range(7, 25)) + list(range(80, 101)) +
-        list(range(127, 148)) + list(range(304, 315)) +
-        [130, 131, 132, 133, 134, 135, 136, 137, 138, 139] +
-        [18, 19, 20, 21, 22, 23, 24]
-    ),
-    # Rodent: squirrels (374-379), rats (380-384), mice (385-389), beavers
+    AnimalFamily.AVIAN: list(range(7, 25)) + list(range(80, 101)) + list(range(127, 148)) + list(range(304, 315)),
     AnimalFamily.RODENT: list(range(374, 390)) + list(range(397, 406)),
-    # Insect: beetles (300-319), butterflies (320-329), spiders (72-77), bees (309)
-    AnimalFamily.INSECT: (
-        list(range(300, 320)) + list(range(320, 330)) +
-        list(range(72, 78)) + [309]
-    ),
+    AnimalFamily.INSECT: list(range(300, 320)) + list(range(320, 330)) + list(range(72, 78)) + [309],
 }
 
-# Build a reverse mapping: ImageNet class → AnimalFamily
 _imagenet_to_family: dict[int, AnimalFamily] = {}
 for family, indices in FAMILY_IMAGENET_INDICES.items():
     for idx in indices:
         _imagenet_to_family[idx] = family
 
-# Confidence threshold below which we return "uncertain"
-CONFIDENCE_THRESHOLD: float = 0.25
-
-
-# ── Dataclasses ───────────────────────────────────────────────────────────
 
 @dataclass
 class ClassificationResult:
     family: AnimalFamily
     confidence: float
-    all_scores: dict[str, float]   # family → softmax score
-    top_imagenet_class: int        # the raw ImageNet class with highest score
-    top_imagenet_score: float      # its raw logit (before softmax)
-    embedding: list[float]          # 2048-d feature vector from avg pool
+    all_scores: dict[str, float]
+    embedding: list[float]          # 384-d DINOv2 embedding
+    top_imagenet_class: int
+    top_imagenet_score: float
     status: Literal["success", "uncertain"] = "success"
 
 
@@ -89,147 +68,131 @@ _TRANSFORM = T.Compose([
 ])
 
 
-# ── Model loader (singleton) ─────────────────────────────────────────────
+# ═══════════════════════════════════════════════════════════════════════════
+# Model loaders (singletons)
+# ═══════════════════════════════════════════════════════════════════════════
 
-_model: torch.nn.Module | None = None
+_resnet: torch.nn.Module | None = None
+_dinov2: torch.nn.Module | None = None
 _device: torch.device | None = None
 
-CKPT_PATH = Path.home() / ".cache" / "torch" / "hub" / "checkpoints" / "resnet101-63fe2227.pth"
+_RESNET_CKPT = Path.home() / ".cache" / "torch" / "hub" / "checkpoints" / "resnet101-63fe2227.pth"
+_DINOV2_CKPT = Path.home() / ".cache" / "torch" / "hub" / "checkpoints" / "dinov2_vits14_pretrain.pth"
 
 
-def _load_model() -> tuple[torch.nn.Module, torch.device]:
-    """Load ResNet101 from the cached checkpoint once."""
-    global _model, _device
-    if _model is not None:
-        return _model, _device
+def _load_resnet() -> torch.nn.Module:
+    """Load ResNet101 from cached checkpoint."""
+    global _resnet, _device
+    if _resnet is not None:
+        return _resnet
 
-    if not CKPT_PATH.exists():
-        logger.error("Cached model not found at %s", CKPT_PATH)
-        raise RuntimeError(f"Cached ResNet101 checkpoint not found at {CKPT_PATH}")
+    if not _RESNET_CKPT.exists():
+        raise RuntimeError(f"ResNet101 checkpoint not found at {_RESNET_CKPT}")
 
-    logger.info("Loading ResNet101 from %s ...", CKPT_PATH)
+    logger.info("Loading ResNet101 from %s ...", _RESNET_CKPT)
     _device = torch.device("cpu")
-    _model = models.resnet101(weights=None)
-    state_dict = torch.load(str(CKPT_PATH), map_location=_device, weights_only=True)
-    _model.load_state_dict(state_dict)
-    _model.eval()
-    _model.to(_device)
-    logger.info("ResNet101 loaded (%d params)", sum(p.numel() for p in _model.parameters()))
-    return _model, _device
+    _resnet = models.resnet101(weights=None)
+    state_dict = torch.load(str(_RESNET_CKPT), map_location=_device, weights_only=True)
+    _resnet.load_state_dict(state_dict)
+    _resnet.eval()
+    _resnet.to(_device)
+    logger.info("ResNet101 loaded (%d params)", sum(p.numel() for p in _resnet.parameters()))
+    return _resnet
 
 
-def _extract_embedding(model: torch.nn.Module, x: torch.Tensor) -> torch.Tensor:
-    """Extract the 2048-d feature vector from the average pooling layer.
+def _load_dinov2() -> torch.nn.Module:
+    """Load DINOv2 vits14 from cached checkpoint."""
+    global _dinov2, _device
+    if _dinov2 is not None:
+        return _dinov2
 
-    This is the representation right before the final FC classifier head.
-    We use it as the visual embedding for the familiarity system.
-    """
-    # Forward up to avgpool
-    x = model.conv1(x)
-    x = model.bn1(x)
-    x = model.relu(x)
-    x = model.maxpool(x)
-    x = model.layer1(x)
-    x = model.layer2(x)
-    x = model.layer3(x)
-    x = model.layer4(x)
-    x = model.avgpool(x)         # (B, 2048, 1, 1)
-    x = torch.flatten(x, 1)      # (B, 2048)
-    return x
+    if not _DINOV2_CKPT.exists():
+        raise RuntimeError(f"DINOv2 checkpoint not found at {_DINOV2_CKPT}")
+
+    logger.info("Loading DINOv2 vits14 from %s ...", _DINOV2_CKPT)
+    _device = torch.device("cpu")
+    _dinov2 = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14", pretrained=False)
+    state_dict = torch.load(str(_DINOV2_CKPT), map_location=_device, weights_only=True)
+    _dinov2.load_state_dict(state_dict)
+    _dinov2.eval()
+    _dinov2.to(_device)
+    logger.info("DINOv2 loaded (%d params)", sum(p.numel() for p in _dinov2.parameters()))
+    return _dinov2
 
 
-# ── Main classification function ─────────────────────────────────────────
+# ═══════════════════════════════════════════════════════════════════════════
+# Classification
+# ═══════════════════════════════════════════════════════════════════════════
 
 def classify_image(image_bytes: bytes) -> ClassificationResult:
-    """Classify an animal image using ResNet101's ImageNet knowledge.
+    """Classify an animal image.
 
-    Args:
-        image_bytes: Raw image bytes (JPEG, PNG, etc.).
-
-    Returns:
-        ClassificationResult with family, confidence, per-family scores,
-        embedding, and status.
+    Uses ResNet101 for the family classification (accurate ImageNet mapping).
+    Uses DINOv2 for the feature embedding (better similarity comparisons).
     """
-    model, device = _load_model()
+    resnet = _load_resnet()
+    dinov2 = _load_dinov2()
 
-    # Decode image
     try:
         pil_image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     except Exception as e:
         logger.warning("Failed to decode image: %s", e)
         return ClassificationResult(
-            family=AnimalFamily.CANINE,
-            confidence=0.0,
+            family=AnimalFamily.CANINE, confidence=0.0,
             all_scores={f.value: 0.0 for f in AnimalFamily},
-            top_imagenet_class=0,
-            top_imagenet_score=0.0,
-            embedding=[0.0] * 2048,
+            embedding=[0.0] * EMBEDDING_DIM,
+            top_imagenet_class=0, top_imagenet_score=0.0,
             status="uncertain",
         )
 
-    # Preprocess
-    img_tensor = _TRANSFORM(pil_image).unsqueeze(0).to(device)
+    img_tensor = _TRANSFORM(pil_image).unsqueeze(0).to(_device)
 
     with torch.no_grad():
-        # Full forward pass to get 1000-class logits
-        logits = model(img_tensor)                     # (1, 1000)
-        # Also extract embedding
-        embedding = _extract_embedding(model, img_tensor)  # (1, 2048)
+        # ── ResNet101: classification ────────────────────────────────
+        resnet_logits = resnet(img_tensor)  # (1, 1000)
+
+        # ── DINOv2: embedding extraction ─────────────────────────────
+        dinov2_output = dinov2(img_tensor)  # (1, 384)
+        embedding = dinov2_output[0, :]     # (384,)
 
     # Map 1000 ImageNet classes → 5 family scores
-    logits_1d = logits.squeeze(0)                     # (1000,)
-    family_logits = torch.zeros(len(AnimalFamily))
-    family_counts = torch.zeros(len(AnimalFamily))
+    logits_1d = resnet_logits.squeeze(0)
+    family_logits = torch.full((len(AnimalFamily),), -999.0)
+    families = list(AnimalFamily)
 
-    for imagenet_idx, logit_val in enumerate(logits_1d):
-        if imagenet_idx in _imagenet_to_family:
-            family = _imagenet_to_family[imagenet_idx]
-            family_idx = list(AnimalFamily).index(family)
-            # Max-pool: take the highest logit among all ImageNet classes
-            # that map to this family (rather than averaging)
-            if logit_val > family_logits[family_idx]:
-                family_logits[family_idx] = logit_val
-            family_counts[family_idx] += 1
+    for i, family in enumerate(families):
+        indices = FAMILY_IMAGENET_INDICES.get(family, [])
+        if indices:
+            family_logits[i] = logits_1d[indices].max()
 
-    # Families with no matching ImageNet classes get a very low score
-    for i in range(len(AnimalFamily)):
-        if family_counts[i] == 0:
-            family_logits[i] = -999.0
-
-    # Softmax over the 5 family scores
-    family_scores = F.softmax(family_logits, dim=0)   # (5,)
+    family_scores = F.softmax(family_logits, dim=0)
 
     best_idx = family_scores.argmax().item()
     best_score = family_scores[best_idx].item()
-    best_family = list(AnimalFamily)[best_idx]
+    best_family = families[best_idx]
 
-    # Also record the top raw ImageNet class for debugging
     top_imagenet_idx = logits_1d.argmax().item()
     top_imagenet_score = logits_1d[top_imagenet_idx].item()
 
     all_scores = {
         f.value: round(family_scores[i].item(), 4)
-        for i, f in enumerate(AnimalFamily)
+        for i, f in enumerate(families)
     }
 
-    embedding_list = embedding.squeeze(0).cpu().tolist()
+    embedding_list = embedding.cpu().tolist()
 
     if best_score < CONFIDENCE_THRESHOLD:
         return ClassificationResult(
-            family=best_family,
-            confidence=round(best_score, 4),
-            all_scores=all_scores,
+            family=best_family, confidence=round(best_score, 4),
+            all_scores=all_scores, embedding=embedding_list,
             top_imagenet_class=top_imagenet_idx,
             top_imagenet_score=round(top_imagenet_score, 2),
-            embedding=embedding_list,
             status="uncertain",
         )
 
     return ClassificationResult(
-        family=best_family,
-        confidence=round(best_score, 4),
-        all_scores=all_scores,
+        family=best_family, confidence=round(best_score, 4),
+        all_scores=all_scores, embedding=embedding_list,
         top_imagenet_class=top_imagenet_idx,
         top_imagenet_score=round(top_imagenet_score, 2),
-        embedding=embedding_list,
     )
