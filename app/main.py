@@ -18,15 +18,13 @@ from app.routes import health, model_debug, scan
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Pre-load models and create tables on startup."""
-    # Pre-load ML models so the first scan is fast
-    from app.core.classifier import _load_resnet, _load_dinov2
+    """Pre-load DINOv2 and create tables on startup."""
+    from app.core.classifier import _load_model
     import logging
     logger = logging.getLogger("animon")
-    logger.info("Pre-loading ML models at startup...")
-    _load_resnet()
-    _load_dinov2()
-    logger.info("ML models loaded.")
+    logger.info("Pre-loading DINOv2 model at startup...")
+    _load_model()
+    logger.info("DINOv2 loaded.")
 
     Base.metadata.create_all(bind=engine)
     yield
